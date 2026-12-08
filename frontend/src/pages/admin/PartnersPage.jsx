@@ -15,7 +15,7 @@ const ROLE_LABEL = {
   super_admin: "Super Admin", admin: "Admin",
   sales_manager: "Sales Manager", sales_executive: "Sales Executive",
   sales_partner: "Sales Partner", procurement_partner: "Procurement Partner",
-  franchise_partner: "Franchise Partner", viewer: "Viewer",
+  franchise_partner: "Franchise Partner", employer: "Employer", viewer: "Viewer",
 };
 
 export default function PartnersPage() {

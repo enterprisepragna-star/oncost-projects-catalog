@@ -10,7 +10,7 @@ const STATUS_META = {
   rejected: { label: "Rejected", cls: "bg-red-50 text-red-700 border-red-200" },
   suspended: { label: "Suspended", cls: "bg-zinc-100 text-zinc-600 border-zinc-300" },
 };
-const ROLE_LABEL = { sales_partner: "Sales Partner", sales_executive: "Sales Executive", sales_manager: "Sales Manager", procurement_partner: "Procurement Partner", franchise_partner: "Franchise Partner", viewer: "Viewer", admin: "Admin", super_admin: "Super Admin" };
+const ROLE_LABEL = { sales_partner: "Sales Partner", sales_executive: "Sales Executive", sales_manager: "Sales Manager", procurement_partner: "Procurement Partner", franchise_partner: "Franchise Partner", employer: "Employer", viewer: "Viewer", admin: "Admin", super_admin: "Super Admin" };
 
 export default function PartnerDetailPage() {
   const { id } = useParams();

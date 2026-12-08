@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { Link, useNavigate } from "react-router-dom";
@@ -10,6 +10,7 @@ const ROLE_OPTIONS = [
   { v: "sales_manager", l: "Sales Manager" },
   { v: "procurement_partner", l: "Procurement Partner" },
   { v: "franchise_partner", l: "Franchise Partner" },
+  { v: "employer", l: "Employer" },
   { v: "viewer", l: "Viewer" },
 ];
 
@@ -18,6 +19,17 @@ export default function PartnerRegisterPage() {
   const [step, setStep] = useState(1);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [roleOptions, setRoleOptions] = useState(ROLE_OPTIONS);
+
+  useEffect(() => {
+    api.get("/partners/roles")
+      .then(({ data }) => {
+        if (Array.isArray(data) && data.length > 0) {
+          setRoleOptions(data.map((r) => ({ v: r.value, l: r.label })));
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [f, setF] = useState({
     // Personal
     full_name: "", gender: "", dob: "", aadhaar: "", pan: "", photo: null,
@@ -169,8 +181,8 @@ export default function PartnerRegisterPage() {
               <SectionTitle>Professional Details</SectionTitle>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Role Applying For *" as="select" testid="reg-role"
-                  options={ROLE_OPTIONS.map(o => o.v)}
-                  optionLabels={Object.fromEntries(ROLE_OPTIONS.map(o => [o.v, o.l]))}
+                  options={roleOptions.map(o => o.v)}
+                  optionLabels={Object.fromEntries(roleOptions.map(o => [o.v, o.l]))}
                   value={f.role} onChange={(v) => set("role", v)} />
                 <Field label="Department" value={f.department} onChange={(v) => set("department", v)} />
                 <Field label="Territory" value={f.territory} onChange={(v) => set("territory", v)} placeholder="e.g. South India" />

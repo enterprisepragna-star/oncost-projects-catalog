@@ -10,6 +10,7 @@ const ROLES = [
   { v: "sales_manager", l: "Sales Manager" },
   { v: "procurement_partner", l: "Procurement Partner" },
   { v: "franchise_partner", l: "Franchise Partner" },
+  { v: "employer", l: "Employer" },
 ];
 
 export default function CommissionRulesPage() {

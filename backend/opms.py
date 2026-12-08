@@ -41,6 +41,7 @@ ROLES = [
     "sales_partner",
     "procurement_partner",
     "franchise_partner",
+    "employer",
     "viewer",
 ]
 ROLE_LABEL = {
@@ -51,6 +52,7 @@ ROLE_LABEL = {
     "sales_partner": "Sales Partner",
     "procurement_partner": "Procurement Partner",
     "franchise_partner": "Franchise Partner",
+    "employer": "Employer",
     "viewer": "Viewer",
 }
 ROLE_PREFIX = {
@@ -61,6 +63,7 @@ ROLE_PREFIX = {
     "sales_partner": "SP",
     "procurement_partner": "PP",
     "franchise_partner": "FP",
+    "employer": "EM",
     "viewer": "VR",
 }
 ADMIN_ROLES = {"super_admin", "admin"}
@@ -439,6 +442,16 @@ def build_opms_router(
         fname = await _upload_partner_file(put_object, build_storage_path, images_dir,
                                             tmp_id, kind, file)
         return {"filename": fname}
+
+    # ================== PARTNER ROLES ==================
+    @r.get("/partners/roles")
+    async def list_partner_roles():
+        """List public partner registration roles."""
+        return [
+            {"value": role_key, "label": ROLE_LABEL.get(role_key, role_key)}
+            for role_key in ROLES
+            if role_key not in ADMIN_ROLES
+        ]
 
     # ================== ADMIN LIST / DETAIL ==================
     @r.get("/partners/lookup")
@@ -957,7 +970,7 @@ def build_opms_router(
         """List approved partner users who can be assigned leads."""
         cur = db.users.find(
             {"role": {"$in": ["sales_partner", "sales_executive", "sales_manager",
-                              "franchise_partner", "procurement_partner"]}}
+                              "franchise_partner", "procurement_partner", "employer"]}}
         )
         out = []
         for u in await cur.to_list(length=1000):
@@ -1075,7 +1088,9 @@ async def ensure_indexes(db):
     await db.partners.create_index("employee_id")
     await db.partners.create_index("partner_code")
     await db.partners.create_index("referral_code", unique=True, sparse=True)
+    await db.partners.create_index("role")
     await db.users.create_index("employee_id", sparse=True)
+    await db.users.create_index("role")
     await db.leads.create_index("assigned_to")
     await db.leads.create_index("status")
     await db.leads.create_index([("created_at", -1)])
