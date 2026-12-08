@@ -213,9 +213,11 @@ async def _current_admin(request: Request):
     raise NotImplementedError
 
 
-async def _upload_partner_file(storage_put, storage_path_builder, images_dir,
+async def _upload_partner_file(db, storage_put, storage_path_builder, images_dir,
                                partner_id: str, kind: str, upload: UploadFile) -> str:
-    """Persist an uploaded partner document. Returns the filename."""
+    """Persist an uploaded partner document to object storage, MongoDB, and local disk."""
+    from pathlib import Path as _Path
+
     if kind not in {"photo", "resume", "pan_doc", "aadhaar_doc"}:
         raise HTTPException(400, "Invalid document kind")
     raw = await upload.read()
@@ -230,26 +232,115 @@ async def _upload_partner_file(storage_put, storage_path_builder, images_dir,
         ext = "pdf" if ct == "application/pdf" else ("docx" if "wordprocessingml" in ct else "doc")
     else:
         allowed = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
-        ext = "jpg"
+        ext = "png" if ct == "image/png" else ("webp" if ct == "image/webp" else "jpg")
     if ct not in allowed:
         raise HTTPException(400, f"Unsupported file type for {kind}")
     fname = f"partner_{partner_id}_{kind}_{_sec.token_hex(4)}.{ext}"
-    # Try object storage first; also drop a local disk copy for dev fallback.
+    # 1) Try object storage
     try:
         storage_put(storage_path_builder(fname), raw, ct)
     except Exception:
         pass
+    # 2) Persist in MongoDB (db.images) so files survive container restarts/redeploys
+    if db is not None:
+        try:
+            await db.images.update_one(
+                {"filename": fname},
+                {"$set": {
+                    "filename": fname,
+                    "data": raw,
+                    "content_type": ct,
+                    "kind": kind,
+                    "created_at": _iso(_now()),
+                }},
+                upsert=True,
+            )
+        except Exception:
+            pass
+    # 3) Drop local disk copies as fallback
     try:
+        images_dir.mkdir(parents=True, exist_ok=True)
         (images_dir / fname).write_bytes(raw)
+    except Exception:
+        pass
+    try:
+        (_Path("/tmp") / fname).write_bytes(raw)
     except Exception:
         pass
     return fname
 
 
+def _oid_or_404(raw_id: str) -> ObjectId:
+    try:
+        return ObjectId(raw_id)
+    except Exception:
+        raise HTTPException(404, "Not found")
+
+
+def _normalize_photo_bytes(image_bytes: Optional[bytes]) -> Optional[bytes]:
+    """Convert any JPEG/PNG/WebP photo into clean RGB PNG bytes for ReportLab."""
+    if not image_bytes:
+        return None
+    try:
+        from PIL import Image, ImageOps
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:
+        return image_bytes
+
+
+async def _load_partner_image_bytes(
+    db, get_object, build_storage_path, images_dir, filename: Optional[str]
+) -> Optional[bytes]:
+    """Resolve partner photo bytes from local disk, object storage, or MongoDB."""
+    from pathlib import Path as _Path
+
+    if not filename:
+        return None
+    clean = str(filename).strip().replace("/api/images/", "").replace("/images/", "").lstrip("/")
+    if not clean or "/" in clean or ".." in clean:
+        return None
+
+    for fp in (images_dir / clean, _Path("/tmp") / clean):
+        try:
+            if fp.exists():
+                data = fp.read_bytes()
+                if data:
+                    return data
+        except Exception:
+            continue
+
+    try:
+        res = get_object(build_storage_path(clean))
+        data = res[0] if isinstance(res, tuple) else res
+        if data:
+            return bytes(data)
+    except Exception:
+        pass
+
+    if db is not None:
+        try:
+            doc = await db.images.find_one({"filename": clean})
+            if doc and doc.get("data"):
+                return bytes(doc["data"])
+        except Exception:
+            pass
+    return None
+
+
 # ------------------------------------------------------------------ ID CARD PDF
 def _build_id_card_pdf(partner: dict, image_bytes: Optional[bytes]) -> bytes:
     """Business-card sized (85.6 × 54 mm) PDF ID card."""
-    import qrcode
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import landscape
     from reportlab.lib.units import mm
@@ -275,10 +366,7 @@ def _build_id_card_pdf(partner: dict, image_bytes: Optional[bytes]) -> bytes:
 
     # Wordmark
     c.setFillColor(colors.white)
-    try:
-        c.setFont("Helvetica-Bold", 16)
-    except Exception:
-        c.setFont("Helvetica-Bold", 16)
+    c.setFont("Helvetica-Bold", 16)
     c.drawString(6 * mm, H - 8.5 * mm, "ONCOST")
     c.setFont("Helvetica", 6)
     c.drawString(6 * mm, H - 11 * mm, "Corporate Gifting  ·  Brassware")
@@ -288,15 +376,18 @@ def _build_id_card_pdf(partner: dict, image_bytes: Optional[bytes]) -> bytes:
     c.setStrokeColor(GOLD)
     c.setLineWidth(0.6)
     c.rect(photo_x, photo_y, photo_w, photo_h, fill=0, stroke=1)
-    if image_bytes:
+    norm_photo = _normalize_photo_bytes(image_bytes)
+    drew_photo = False
+    if norm_photo:
         try:
-            c.drawImage(ImageReader(io.BytesIO(image_bytes)),
+            c.drawImage(ImageReader(io.BytesIO(norm_photo)),
                         photo_x + 0.4 * mm, photo_y + 0.4 * mm,
                         width=photo_w - 0.8 * mm, height=photo_h - 0.8 * mm,
                         preserveAspectRatio=True, anchor="c", mask="auto")
+            drew_photo = True
         except Exception:
-            pass
-    else:
+            drew_photo = False
+    if not drew_photo:
         c.setFillColor(MUTED)
         c.setFont("Helvetica", 6)
         c.drawCentredString(photo_x + photo_w / 2, photo_y + photo_h / 2, "PHOTO")
@@ -305,10 +396,12 @@ def _build_id_card_pdf(partner: dict, image_bytes: Optional[bytes]) -> bytes:
     tx = photo_x + photo_w + 4 * mm
     c.setFillColor(INK)
     c.setFont("Helvetica-Bold", 10)
-    c.drawString(tx, H - 18 * mm, (partner.get("full_name") or "")[:30].upper())
+    c.drawString(tx, H - 18 * mm, str(partner.get("full_name") or "")[:30].upper())
     c.setFont("Helvetica", 6.5)
     c.setFillColor(MUTED)
-    c.drawString(tx, H - 21 * mm, ROLE_LABEL.get(partner.get("role"), partner.get("role", "")))
+    role_key = partner.get("role") or ""
+    role_text = str(ROLE_LABEL.get(role_key) or role_key or "Partner")
+    c.drawString(tx, H - 21 * mm, role_text)
 
     c.setFillColor(INK)
     c.setFont("Helvetica-Bold", 6.5)
@@ -316,50 +409,64 @@ def _build_id_card_pdf(partner: dict, image_bytes: Optional[bytes]) -> bytes:
     c.drawString(tx, H - 30 * mm, "CODE")
     c.drawString(tx, H - 34.5 * mm, "JOINED")
 
+    emp_id = str(partner.get("employee_id") or "-")
+    p_code = str(partner.get("partner_code") or "-")
     c.setFont("Helvetica", 7.5)
-    c.drawString(tx + 12 * mm, H - 25.5 * mm, partner.get("employee_id", "-"))
-    c.drawString(tx + 12 * mm, H - 30 * mm, partner.get("partner_code", "-"))
-    joined = partner.get("joining_date", "")
-    if joined:
-        try:
-            joined = joined.split("T")[0]
-        except Exception:
-            pass
+    c.drawString(tx + 12 * mm, H - 25.5 * mm, emp_id)
+    c.drawString(tx + 12 * mm, H - 30 * mm, p_code)
+    joined = str(partner.get("joining_date") or "")
+    if joined and "T" in joined:
+        joined = joined.split("T")[0]
     c.drawString(tx + 12 * mm, H - 34.5 * mm, joined or "-")
 
     # Emergency contact (compact)
     c.setFillColor(MUTED)
     c.setFont("Helvetica", 5.5)
-    ec = partner.get("emergency_name") or ""
-    ep = partner.get("emergency_phone") or ""
+    ec = str(partner.get("emergency_name") or "")
+    ep = str(partner.get("emergency_phone") or "")
     if ec or ep:
         c.drawString(tx, H - 39.5 * mm, f"Emergency: {ec} · {ep}"[:60])
 
     # Validity
-    validity = partner.get("card_valid_until") or ""
-    if validity:
-        try:
-            validity = validity.split("T")[0]
-        except Exception:
-            pass
+    validity = str(partner.get("card_valid_until") or "")
+    if validity and "T" in validity:
+        validity = validity.split("T")[0]
     c.setFillColor(GOLD)
     c.setFont("Helvetica-Bold", 5.5)
     c.drawString(tx, H - 43 * mm, f"VALID UNTIL  {validity or '—'}")
 
-    # QR (right)
+    # QR (right) — use qrcode if available, else fall back to ReportLab's built-in QrCodeWidget
     qr_size = 20 * mm
     qr_x = W - qr_size - 5 * mm
     qr_y = 8 * mm
     qr_payload = "|".join([
         "ONCOST-EMP",
-        partner.get("employee_id", ""),
-        partner.get("partner_code", ""),
-        (partner.get("mobile") or ""),
+        str(partner.get("employee_id") or ""),
+        str(partner.get("partner_code") or ""),
+        str(partner.get("mobile") or ""),
     ])
-    qr_img = qrcode.make(qr_payload)
-    qbuf = io.BytesIO()
-    qr_img.save(qbuf, format="PNG")
-    c.drawImage(ImageReader(io.BytesIO(qbuf.getvalue())), qr_x, qr_y, qr_size, qr_size)
+    qr_drawn = False
+    try:
+        import qrcode
+        qr_img = qrcode.make(qr_payload)
+        qbuf = io.BytesIO()
+        qr_img.save(qbuf, format="PNG")
+        c.drawImage(ImageReader(io.BytesIO(qbuf.getvalue())), qr_x, qr_y, qr_size, qr_size)
+        qr_drawn = True
+    except Exception:
+        qr_drawn = False
+    if not qr_drawn:
+        from reportlab.graphics.barcode.qr import QrCodeWidget
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+
+        qrw = QrCodeWidget(qr_payload)
+        b = qrw.getBounds()
+        bw = max(1.0, b[2] - b[0])
+        bh = max(1.0, b[3] - b[1])
+        d = Drawing(qr_size, qr_size, transform=[qr_size / bw, 0, 0, qr_size / bh, 0, 0])
+        d.add(qrw)
+        renderPDF.draw(d, c, qr_x, qr_y)
 
     # Footer band
     c.setFillColor(NAVY)
@@ -439,7 +546,7 @@ def build_opms_router(
         if kind not in {"photo", "resume", "pan_doc", "aadhaar_doc"}:
             raise HTTPException(400, "Invalid document kind")
         tmp_id = _sec.token_hex(4)
-        fname = await _upload_partner_file(put_object, build_storage_path, images_dir,
+        fname = await _upload_partner_file(db, put_object, build_storage_path, images_dir,
                                             tmp_id, kind, file)
         return {"filename": fname}
 
@@ -580,30 +687,37 @@ def build_opms_router(
         )
         return {"status": new_status}
 
-    # ================== ID CARD PDF ==================
-    @r.get("/partners/{pid}/id-card.pdf")
-    async def id_card(pid: str, _user=Depends(_admin_only)):
-        p = await db.partners.find_one({"_id": ObjectId(pid)})
+    async def _render_partner_id_card(p: dict) -> StreamingResponse:
         if not p:
             raise HTTPException(404, "Not found")
         if p.get("status") != "approved":
             raise HTTPException(400, "ID card is only available for approved partners")
-        image_bytes = None
-        photo = p.get("photo")
-        if photo:
-            try:
-                image_bytes = get_object(build_storage_path(photo))
-            except Exception:
-                try:
-                    image_bytes = (images_dir / photo).read_bytes()
-                except Exception:
-                    image_bytes = None
+        image_bytes = await _load_partner_image_bytes(
+            db, get_object, build_storage_path, images_dir, p.get("photo")
+        )
         pdf = _build_id_card_pdf(_serialize_partner(p), image_bytes)
+        emp_id = p.get("employee_id") or "PARTNER"
         return StreamingResponse(
             io.BytesIO(pdf),
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="ONCOST-IDCARD-{p.get("employee_id", "PARTNER")}.pdf"'},
+            headers={"Content-Disposition": f'attachment; filename="ONCOST-IDCARD-{emp_id}.pdf"'},
         )
+
+    # ================== ID CARD PDF ==================
+    @r.get("/partners/{pid}/id-card.pdf")
+    async def id_card(pid: str, _user=Depends(_admin_only)):
+        p = await db.partners.find_one({"_id": _oid_or_404(pid)})
+        return await _render_partner_id_card(p)
+
+    @r.get("/partner/id-card.pdf")
+    async def my_id_card(request: Request):
+        """Allow an approved logged-in partner to download their own ID card PDF."""
+        user = await get_current_user(request)
+        pid = user.get("partner_id")
+        if not pid:
+            raise HTTPException(404, "Partner profile not linked to this account")
+        p = await db.partners.find_one({"_id": _oid_or_404(pid)})
+        return await _render_partner_id_card(p)
 
     # ================== PARTNER: /me + /dashboard ==================
     @r.get("/partner/me")
@@ -1094,3 +1208,4 @@ async def ensure_indexes(db):
     await db.leads.create_index("assigned_to")
     await db.leads.create_index("status")
     await db.leads.create_index([("created_at", -1)])
+    await db.images.create_index("filename")

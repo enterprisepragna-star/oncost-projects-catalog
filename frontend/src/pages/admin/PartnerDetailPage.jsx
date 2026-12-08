@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import api, { imageUrl } from "@/lib/api";
+import api, { imageUrl, downloadPdf, printPdf } from "@/lib/api";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, XCircle, PauseCircle, Download, Copy, User2, IdCard, Phone, Mail, Landmark, HeartPulse, FileText, KeyRound, MessageCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, XCircle, PauseCircle, Download, Printer, Copy, User2, IdCard, Phone, Mail, Landmark, HeartPulse, FileText, KeyRound, MessageCircle } from "lucide-react";
 
 const STATUS_META = {
   pending: { label: "Pending", cls: "bg-amber-50 text-amber-700 border-amber-200" },
@@ -54,13 +54,24 @@ export default function PartnerDetailPage() {
   const onReject = () => call(() => api.post(`/partners/${id}/reject`, { reason }).then(() => toast.success("Rejected")));
   const onSuspend = () => call(() => api.post(`/partners/${id}/suspend`, { reason }).then((r) => toast.success(`Status → ${r.data.status}`)));
   const downloadIdCard = async () => {
+    setBusy(true);
     try {
-      const res = await api.get(`/partners/${id}/id-card.pdf`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a");
-      a.href = url; a.download = `ONCOST-IDCARD-${p.employee_id}.pdf`; a.click();
-      URL.revokeObjectURL(url);
-    } catch { toast.error("ID card download failed"); }
+      await downloadPdf(`/partners/${id}/id-card.pdf`, `ONCOST-IDCARD-${p.employee_id || "PARTNER"}.pdf`);
+    } catch (e) {
+      toast.error(e?.message || "ID card download failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const printIdCard = async () => {
+    setBusy(true);
+    try {
+      await printPdf(`/partners/${id}/id-card.pdf`);
+    } catch (e) {
+      toast.error(e?.message || "ID card print failed");
+    } finally {
+      setBusy(false);
+    }
   };
   const copy = (v) => { navigator.clipboard.writeText(v); toast.success("Copied"); };
 
@@ -108,9 +119,14 @@ export default function PartnerDetailPage() {
             </button>
           )}
           {p.status === "approved" && (
-            <button onClick={downloadIdCard} data-testid="download-idcard" className="bg-[#002FA7] hover:bg-[#002277] text-white px-4 py-2 text-sm flex items-center gap-2">
-              <Download size={14} /> ID Card PDF
-            </button>
+            <>
+              <button onClick={downloadIdCard} disabled={busy} data-testid="download-idcard" className="bg-[#002FA7] hover:bg-[#002277] text-white px-4 py-2 text-sm flex items-center gap-2 disabled:opacity-50">
+                <Download size={14} /> ID Card PDF
+              </button>
+              <button onClick={printIdCard} disabled={busy} data-testid="print-idcard" className="border border-[#002FA7] text-[#002FA7] hover:bg-[#002FA7]/5 px-4 py-2 text-sm flex items-center gap-2 disabled:opacity-50">
+                <Printer size={14} /> Print ID Card
+              </button>
+            </>
           )}
           {p.status === "approved" && (
             <button

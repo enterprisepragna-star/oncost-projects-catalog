@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import api, { imageUrl, formatINR } from "@/lib/api";
+import api, { imageUrl, formatINR, downloadPdf } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import {
   LogOut, TrendingUp, Users, ShoppingBag, Coins, Award, Bell, User2, Copy, Handshake,
-  ArrowRight, ExternalLink, ShieldCheck, Check, Sparkles, Layers, QrCode
+  ArrowRight, ExternalLink, ShieldCheck, Check, Sparkles, Layers, QrCode, Download
 } from "lucide-react";
 
 const referralLink = (code) => {
@@ -133,7 +133,16 @@ export default function PartnerDashboardPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {p.status === "approved" && (
+              <button
+                onClick={() => downloadPdf("/partner/id-card.pdf", `ONCOST-IDCARD-${p.employee_id || "PARTNER"}.pdf`).catch((e) => toast.error(e?.message || "ID card download failed"))}
+                data-testid="partner-download-idcard"
+                className="px-4 py-2 border border-[#002FA7] bg-white text-[#002FA7] hover:bg-[#002FA7]/5 text-xs font-semibold transition-colors flex items-center gap-1.5"
+              >
+                <Download size={13} /> ID Card PDF
+              </button>
+            )}
             <Link
               to="/catalog"
               target="_blank"
